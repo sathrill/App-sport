@@ -381,6 +381,7 @@ nav a{opacity:.6}nav a.on{opacity:1;background:transparent;color:var(--acc)}
     <div class="row" style="margin-top:8px"><button class="btn f" id="ximp">Importer</button></div>
     <div class="note" id="xres" style="margin:10px 0 0"></div>
   </div>
+  <div class="card fl" id="stcard"><h3>Synchroniser avec Strava</h3><div id="stbody"></div></div>
   <div class="card fl"><h3>Sauvegarde</h3><p style="margin:0" id="xsave"></p></div>
 </section>
 <section class="view" id="v-profil">
@@ -1242,7 +1243,94 @@ if(!S.ss.length&&!S.plan.length)$('#note').innerHTML='Premier lancement : ouvre 
 if(!lsOk)$('#note').textContent='Le stockage de ce navigateur est bloqué : tes saisies ne seront pas gardées.';
 try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 if('serviceWorker' in navigator&&location.protocol==='https:'&&location.hostname!=='appassets.androidplatform.net')navigator.serviceWorker.register('sw.js').catch(()=>{});
-route();renderAll();
+
+// ---------- Strava : récupère les activités (montre Garmin → Strava → carnet) ----------
+const ST_SPORT={Run:'course',VirtualRun:'course',TrailRun:'trail',Walk:'rando',Hike:'rando',Ride:'velo',VirtualRide:'velo',GravelRide:'velo',MountainBikeRide:'velo',EBikeRide:'velo',EMountainBikeRide:'velo',Velomobile:'velo',Handcycle:'velo',Swim:'natation',RockClimbing:'escalade',WeightTraining:'renfo',Crossfit:'renfo',Workout:'renfo',HighIntensityIntervalTraining:'renfo',Yoga:'mobilite',Pilates:'mobilite'};
+const ST_GRP={course:'run',trail:'run',velo:'bike',natation:'swim',escalade:'climb',rando:'walk',renfo:'gym',mobilite:'mob',autre:'autre'};
+const stApp=()=>!!(window.Android&&Android.stravaInfo);
+const stInfo=()=>{try{return JSON.parse(Android.stravaInfo())}catch(e){return {}}};
+let stBusy=false;
+function stMap(a){
+  const loc=String(a.start_date_local||'');const date=loc.slice(0,10),heure=loc.slice(11,16);
+  const sport=ST_SPORT[a.sport_type]||ST_SPORT[a.type]||'autre';
+  const g=/garmin\w*?_(\d+)/.exec(a.external_id||'');
+  const km=a.distance?Math.round(a.distance/100)/10:null;
+  return {id:'st'+a.id,date,heure,sport,titre:a.name||'',duree:Math.round((a.moving_time||a.elapsed_time||0)/60),
+    distance:km||null,dplus:sport!=='natation'&&a.total_elevation_gain?Math.round(a.total_elevation_gain):null,
+    fcMoy:a.average_heartrate?Math.round(a.average_heartrate):null,fcMax:a.max_heartrate?Math.round(a.max_heartrate):null,
+    rpe:null,source:'strava',stravaId:a.id,garminId:g?+g[1]:null,cree:Date.now(),notes:''};
+}
+const stMin=h=>{const m=/^(\d\d):(\d\d)/.exec(h||'');return m?+m[1]*60+ +m[2]:null};
+function stMerge(list){
+  let n=0,linked=0;
+  for(const a of list){
+    if(!a||!a.id||!a.start_date_local)continue;
+    const c=stMap(a);if(!c.date)continue;
+    if(S.ss.some(x=>x.id===c.id||(c.garminId&&x.garminId===c.garminId)))continue;
+    const t=stMin(c.heure);
+    if(S.ss.some(x=>x.date===c.date&&ST_GRP[x.sport]===ST_GRP[c.sport]&&t!=null&&stMin(x.heure)!=null&&Math.abs(stMin(x.heure)-t)<=15))continue;
+    S.ss.push(c);put('seances/'+c.id,c);n++;
+    const p=S.plan.find(x=>x.date===c.date&&x.statut==='prevue'&&ST_GRP[x.sport]===ST_GRP[c.sport]);
+    if(p){p.statut='faite';p.seanceId=c.id;put('plan/'+p.id,p);linked++}
+  }
+  return {n,linked};
+}
+function stSync(silent){
+  if(!stApp()||stBusy)return;const i=stInfo();if(!i.connected)return;
+  stBusy=true;LS.set('stTry',Date.now());
+  const last=LS.get('stLast',0)||Math.floor(Date.now()/1000)-90*86400;
+  if(!silent)toast('Synchronisation Strava…');
+  window.stSilent=silent;Android.stravaFetch(Math.max(0,last-6*3600));renderStrava();
+}
+window.onStrava=(kind,data,err)=>{
+  if(kind==='auth'){
+    if(err){toast(err);$('#stres')&&($('#stres').textContent=err)}else{toast('Strava connecté'+(data?' : '+data:'')+'.');stSync(false)}
+    renderStrava();return;
+  }
+  if(kind==='acts'){
+    stBusy=false;
+    if(err){if(!window.stSilent)toast(err);LS.set('stErr',err);renderStrava();return}
+    let list=[];try{list=JSON.parse(data)}catch(e){}
+    const r=stMerge(list);
+    const maxT=list.reduce((m,a)=>Math.max(m,Math.floor(Date.parse(a.start_date||0)/1000)||0),LS.get('stLast',0)||0);
+    if(maxT)LS.set('stLast',maxT);LS.set('stOk',Date.now());LS.set('stErr','');
+    if(r.n){persistLocal();renderAll()}
+    if(r.n||!window.stSilent)toast(r.n?`Strava : ${r.n} séance${r.n>1?'s':''} ajoutée${r.n>1?'s':''}${r.linked?`, ${r.linked} prévue${r.linked>1?'s':''} cochée${r.linked>1?'s':''}`:''}.`:'Strava : rien de nouveau.');
+    renderStrava();
+  }
+};
+function renderStrava(){
+  const el=$('#stbody');if(!el)return;
+  if(!stApp()){el.innerHTML='<p style="margin:0">La synchronisation Strava marche dans l’app Android, pas dans le navigateur.</p>';return}
+  const i=stInfo();
+  if(!i.app){el.innerHTML=`<p class="muted" style="margin:0 0 8px">Ta montre Garmin envoie déjà tes activités à Strava. Le carnet peut les récupérer automatiquement. Une fois : crée une application sur <b>strava.com/settings/api</b> (domaine de rappel : <b>localhost</b>), puis recopie ici son Client ID et son Client Secret.</p>
+    <div class="g2"><div><label for="st-id">Client ID</label><input id="st-id" inputmode="numeric" autocomplete="off"></div><div><label for="st-sec">Client Secret</label><input id="st-sec" autocomplete="off"></div></div>
+    <div class="row" style="margin-top:8px"><button class="btn p" id="st-save">Enregistrer</button></div>`;return}
+  if(!i.connected){el.innerHTML=`<p class="muted" style="margin:0 0 8px">Application Strava enregistrée (Client ID ${esc0(i.clientId)}). Connecte maintenant ton compte : Strava s’ouvre, tu autorises, et tu reviens ici automatiquement.</p>
+    <div class="row"><button class="btn p" id="st-auth">Connecter mon compte Strava</button><button class="btn" id="st-reset">Changer d’identifiants</button></div>
+    <details style="margin-top:10px"><summary class="muted">Le retour vers l’app n’a pas marché ?</summary><p class="muted" style="margin:6px 0">1. Appuie sur « Connecter par le navigateur ». 2. Après l’autorisation, le navigateur affiche une page d’erreur : c’est normal. Copie son adresse (elle contient « code= ») et colle-la ici.</p><div class="row" style="margin-bottom:8px"><button class="btn" id="st-authweb">Connecter par le navigateur</button></div>
+    <input id="st-code" placeholder="http://localhost/exchange_token?...code=..." autocomplete="off"><div class="row" style="margin-top:8px"><button class="btn" id="st-codeok">Valider</button></div></details>
+    <p class="muted" id="stres" style="margin:8px 0 0"></p>`;return}
+  const ok=LS.get('stOk',0),er=LS.get('stErr','');
+  el.innerHTML=`<p style="margin:0 0 8px">Connecté${i.name?' : <b>'+esc0(i.name)+'</b>':''}. ${ok?'Dernière synchronisation : '+new Date(ok).toLocaleString('fr-BE',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+'.':'Pas encore synchronisé.'}</p>
+    ${er?`<p class="muted" style="margin:0 0 8px">Dernière erreur : ${esc0(er)}</p>`:''}
+    <p class="muted" style="margin:0 0 8px">Les nouvelles activités arrivent à l’ouverture de l’app. Une séance déjà saisie à la même heure n’est pas dupliquée, et la séance prévue du jour est cochée.</p>
+    <div class="row"><button class="btn f" id="st-sync"${stBusy?' disabled':''}>${stBusy?'Synchronisation…':'Synchroniser maintenant'}</button><button class="btn" id="st-out">Déconnecter</button></div>`;
+}
+const esc0=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+document.addEventListener('click',e=>{
+  const b=e.target.closest('#stbody button');if(!b)return;
+  if(b.id==='st-save'){const id=$('#st-id').value.trim(),sec=$('#st-sec').value.trim();if(!/^\d+$/.test(id)||sec.length<20){toast('Vérifie le Client ID (chiffres) et le Client Secret.');return}Android.stravaSetApp(id,sec);toast('Application Strava enregistrée.');renderStrava()}
+  else if(b.id==='st-auth')Android.stravaOpenAuth();
+  else if(b.id==='st-authweb')Android.stravaOpenAuthWeb();
+  else if(b.id==='st-reset'){Android.stravaLogout();Android.stravaSetApp('','');renderStrava()}
+  else if(b.id==='st-codeok'){const v=$('#st-code').value.trim();if(!v){toast('Colle l’adresse ou le code.');return}Android.stravaCode(v);toast('Vérification auprès de Strava…')}
+  else if(b.id==='st-sync')stSync(false);
+  else if(b.id==='st-out'){Android.stravaLogout();LS.set('stOk',0);toast('Compte Strava déconnecté.');renderStrava()}
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&stApp()&&Date.now()-LS.get('stTry',0)>30*60000)stSync(true)});
+route();renderAll();renderStrava();
+if(stApp()&&Date.now()-LS.get('stTry',0)>30*60000)setTimeout(()=>stSync(true),1500);
 })();
 </script>
 </body>

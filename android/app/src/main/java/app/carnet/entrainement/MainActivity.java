@@ -22,6 +22,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -110,6 +111,104 @@ public class MainActivity extends Activity {
 
         if (state != null) web.restoreState(state);
         else web.loadUrl("https://" + HOST + "/assets/index.html");
+        handleStravaReturn(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleStravaReturn(intent);
+    }
+
+    // Retour de l'autorisation Strava : carnet://localhost/strava?code=...
+    private void handleStravaReturn(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        Uri u = intent.getData();
+        if (!"carnet".equals(u.getScheme())) return;
+        final String code = u.getQueryParameter("code");
+        final String err = u.getQueryParameter("error");
+        if (code != null && !code.isEmpty()) stravaExchangeCode(code);
+        else stravaCallback("auth", "", err != null ? "Autorisation refusée sur Strava." : "Retour Strava sans code.");
+    }
+
+    // ---------- Strava ----------
+    private SharedPreferences stPrefs() { return getSharedPreferences("carnet", MODE_PRIVATE); }
+
+    private void stravaCallback(final String kind, final String data, final String err) {
+        final String js = "window.onStrava&&window.onStrava(" + JSONObject.quote(kind) + "," + JSONObject.quote(data) + "," + JSONObject.quote(err) + ")";
+        runOnUiThread(() -> { if (web != null) web.evaluateJavascript(js, null); });
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192]; int n;
+        while (is != null && (n = is.read(buf)) > 0) bo.write(buf, 0, n);
+        return bo.toString("UTF-8");
+    }
+
+    private String stravaHttp(String method, String url, String form, String bearer) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(20000);
+        c.setReadTimeout(30000);
+        if (bearer != null) c.setRequestProperty("Authorization", "Bearer " + bearer);
+        if (form != null) {
+            c.setDoOutput(true);
+            c.setRequestProperty("content-type", "application/x-www-form-urlencoded");
+            try (OutputStream os = c.getOutputStream()) { os.write(form.getBytes(StandardCharsets.UTF_8)); }
+        }
+        int code = c.getResponseCode();
+        String resp = readAll(code < 400 ? c.getInputStream() : c.getErrorStream());
+        if (code >= 400) {
+            String msg = resp;
+            try { msg = new JSONObject(resp).optString("message", resp); } catch (Exception ignored) { }
+            if (code == 401) throw new Exception("Accès Strava refusé (" + msg + "). Reconnecte ton compte.");
+            if (code == 429) throw new Exception("Trop de requêtes vers Strava, réessaie dans 15 minutes.");
+            throw new Exception("Erreur Strava " + code + " : " + msg);
+        }
+        return resp;
+    }
+
+    private void stravaSaveTokens(JSONObject o) {
+        SharedPreferences.Editor e = stPrefs().edit()
+                .putString("stAccess", o.optString("access_token"))
+                .putLong("stExpires", o.optLong("expires_at"));
+        if (o.has("refresh_token")) e.putString("stRefresh", o.optString("refresh_token"));
+        JSONObject a = o.optJSONObject("athlete");
+        if (a != null) e.putString("stName", (a.optString("firstname") + " " + a.optString("lastname")).trim());
+        e.apply();
+    }
+
+    private String enc(String v) throws Exception { return URLEncoder.encode(v, "UTF-8"); }
+
+    private void stravaExchangeCode(final String code) {
+        new Thread(() -> {
+            try {
+                String id = stPrefs().getString("stId", ""), sec = stPrefs().getString("stSecret", "");
+                if (id.isEmpty() || sec.isEmpty()) throw new Exception("Identifiants de l'application Strava manquants.");
+                String r = stravaHttp("POST", "https://www.strava.com/oauth/token",
+                        "client_id=" + enc(id) + "&client_secret=" + enc(sec) + "&code=" + enc(code) + "&grant_type=authorization_code", null);
+                JSONObject o = new JSONObject(r);
+                stravaSaveTokens(o);
+                stravaCallback("auth", stPrefs().getString("stName", ""), "");
+            } catch (Exception e) {
+                stravaCallback("auth", "", e.getMessage() == null ? "Erreur réseau." : e.getMessage());
+            }
+        }).start();
+    }
+
+    private String stravaToken() throws Exception {
+        SharedPreferences p = stPrefs();
+        String refresh = p.getString("stRefresh", "");
+        if (refresh.isEmpty()) throw new Exception("Compte Strava non connecté.");
+        if (System.currentTimeMillis() / 1000 < p.getLong("stExpires", 0) - 120) return p.getString("stAccess", "");
+        String r = stravaHttp("POST", "https://www.strava.com/oauth/token",
+                "client_id=" + enc(p.getString("stId", "")) + "&client_secret=" + enc(p.getString("stSecret", ""))
+                        + "&grant_type=refresh_token&refresh_token=" + enc(refresh), null);
+        JSONObject o = new JSONObject(r);
+        stravaSaveTokens(o);
+        return o.optString("access_token");
     }
 
     @Override
@@ -246,6 +345,74 @@ public class MainActivity extends Activity {
                 final String js = "window.onAnalyse&&window.onAnalyse(" + JSONObject.quote(id) + "," + JSONObject.quote(text) + "," + JSONObject.quote(err) + ")";
                 runOnUiThread(() -> web.evaluateJavascript(js, null));
             }).start();
+        }
+
+        @JavascriptInterface
+        public String stravaInfo() {
+            SharedPreferences p = prefs();
+            try {
+                return new JSONObject()
+                        .put("app", p.getString("stId", "").length() > 0 && p.getString("stSecret", "").length() > 0)
+                        .put("clientId", p.getString("stId", ""))
+                        .put("connected", p.getString("stRefresh", "").length() > 0)
+                        .put("name", p.getString("stName", "")).toString();
+            } catch (Exception e) { return "{}"; }
+        }
+
+        @JavascriptInterface
+        public void stravaSetApp(String id, String secret) {
+            prefs().edit().putString("stId", id == null ? "" : id.trim()).putString("stSecret", secret == null ? "" : secret.trim()).apply();
+        }
+
+        @JavascriptInterface
+        public void stravaOpenAuth() { openAuth("carnet://localhost/strava"); }
+
+        // Variante sans retour automatique : Strava renvoie vers http://localhost, l'adresse est recopiée dans l'app.
+        @JavascriptInterface
+        public void stravaOpenAuthWeb() { openAuth("http://localhost/exchange_token"); }
+
+        private void openAuth(String redirect) {
+            String id = prefs().getString("stId", "");
+            Uri u = Uri.parse("https://www.strava.com/oauth/authorize").buildUpon()
+                    .appendQueryParameter("client_id", id)
+                    .appendQueryParameter("redirect_uri", redirect)
+                    .appendQueryParameter("response_type", "code")
+                    .appendQueryParameter("approval_prompt", "auto")
+                    .appendQueryParameter("scope", "read,activity:read_all").build();
+            runOnUiThread(() -> { try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { } });
+        }
+
+        @JavascriptInterface
+        public void stravaCode(String codeOrUrl) {
+            String code = codeOrUrl == null ? "" : codeOrUrl.trim();
+            int i = code.indexOf("code=");
+            if (i >= 0) { code = code.substring(i + 5); int j = code.indexOf('&'); if (j >= 0) code = code.substring(0, j); }
+            if (code.isEmpty()) { stravaCallback("auth", "", "Aucun code trouvé."); return; }
+            stravaExchangeCode(code);
+        }
+
+        @JavascriptInterface
+        public void stravaFetch(final long after) {
+            new Thread(() -> {
+                try {
+                    String tok = stravaToken();
+                    JSONArray all = new JSONArray();
+                    for (int page = 1; page <= 10; page++) {
+                        String r = stravaHttp("GET", "https://www.strava.com/api/v3/athlete/activities?per_page=100&page=" + page + "&after=" + after, null, tok);
+                        JSONArray a = new JSONArray(r);
+                        for (int k = 0; k < a.length(); k++) all.put(a.get(k));
+                        if (a.length() < 100) break;
+                    }
+                    stravaCallback("acts", all.toString(), "");
+                } catch (Exception e) {
+                    stravaCallback("acts", "", e.getMessage() == null ? "Erreur réseau." : e.getMessage());
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void stravaLogout() {
+            prefs().edit().remove("stAccess").remove("stRefresh").remove("stExpires").remove("stName").apply();
         }
 
         @JavascriptInterface
