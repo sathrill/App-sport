@@ -365,11 +365,17 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void stravaOpenAuth() {
+        public void stravaOpenAuth() { openAuth("carnet://localhost/strava"); }
+
+        // Variante sans retour automatique : Strava renvoie vers http://localhost, l'adresse est recopiée dans l'app.
+        @JavascriptInterface
+        public void stravaOpenAuthWeb() { openAuth("http://localhost/exchange_token"); }
+
+        private void openAuth(String redirect) {
             String id = prefs().getString("stId", "");
             Uri u = Uri.parse("https://www.strava.com/oauth/authorize").buildUpon()
                     .appendQueryParameter("client_id", id)
-                    .appendQueryParameter("redirect_uri", "carnet://localhost/strava")
+                    .appendQueryParameter("redirect_uri", redirect)
                     .appendQueryParameter("response_type", "code")
                     .appendQueryParameter("approval_prompt", "auto")
                     .appendQueryParameter("scope", "read,activity:read_all").build();

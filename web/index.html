@@ -1308,8 +1308,8 @@ function renderStrava(){
     <div class="row" style="margin-top:8px"><button class="btn p" id="st-save">Enregistrer</button></div>`;return}
   if(!i.connected){el.innerHTML=`<p class="muted" style="margin:0 0 8px">Application Strava enregistrée (Client ID ${esc0(i.clientId)}). Connecte maintenant ton compte : Strava s’ouvre, tu autorises, et tu reviens ici automatiquement.</p>
     <div class="row"><button class="btn p" id="st-auth">Connecter mon compte Strava</button><button class="btn" id="st-reset">Changer d’identifiants</button></div>
-    <details style="margin-top:10px"><summary class="muted">Le retour vers l’app n’a pas marché ?</summary><p class="muted" style="margin:6px 0">Copie l’adresse de la page où Strava t’a renvoyé (elle contient « code= ») et colle-la ici.</p>
-    <input id="st-code" placeholder="carnet://localhost/strava?...code=..." autocomplete="off"><div class="row" style="margin-top:8px"><button class="btn" id="st-codeok">Valider</button></div></details>
+    <details style="margin-top:10px"><summary class="muted">Le retour vers l’app n’a pas marché ?</summary><p class="muted" style="margin:6px 0">1. Appuie sur « Connecter par le navigateur ». 2. Après l’autorisation, le navigateur affiche une page d’erreur : c’est normal. Copie son adresse (elle contient « code= ») et colle-la ici.</p><div class="row" style="margin-bottom:8px"><button class="btn" id="st-authweb">Connecter par le navigateur</button></div>
+    <input id="st-code" placeholder="http://localhost/exchange_token?...code=..." autocomplete="off"><div class="row" style="margin-top:8px"><button class="btn" id="st-codeok">Valider</button></div></details>
     <p class="muted" id="stres" style="margin:8px 0 0"></p>`;return}
   const ok=LS.get('stOk',0),er=LS.get('stErr','');
   el.innerHTML=`<p style="margin:0 0 8px">Connecté${i.name?' : <b>'+esc0(i.name)+'</b>':''}. ${ok?'Dernière synchronisation : '+new Date(ok).toLocaleString('fr-BE',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})+'.':'Pas encore synchronisé.'}</p>
@@ -1322,6 +1322,7 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('#stbody button');if(!b)return;
   if(b.id==='st-save'){const id=$('#st-id').value.trim(),sec=$('#st-sec').value.trim();if(!/^\d+$/.test(id)||sec.length<20){toast('Vérifie le Client ID (chiffres) et le Client Secret.');return}Android.stravaSetApp(id,sec);toast('Application Strava enregistrée.');renderStrava()}
   else if(b.id==='st-auth')Android.stravaOpenAuth();
+  else if(b.id==='st-authweb')Android.stravaOpenAuthWeb();
   else if(b.id==='st-reset'){Android.stravaLogout();Android.stravaSetApp('','');renderStrava()}
   else if(b.id==='st-codeok'){const v=$('#st-code').value.trim();if(!v){toast('Colle l’adresse ou le code.');return}Android.stravaCode(v);toast('Vérification auprès de Strava…')}
   else if(b.id==='st-sync')stSync(false);
